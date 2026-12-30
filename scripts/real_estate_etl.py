@@ -1,6 +1,7 @@
 from pathlib import Path
 import json
 import re
+import math
 
 import pandas as pd
 
@@ -34,12 +35,33 @@ def normalize_column_name(value: str) -> str:
     return value.strip("_")
 
 
+REQUIRED_COLUMNS = {
+    "sale_date", "sale_price", "land_square_feet", "gross_square_feet",
+    "year_built", "block", "lot", "apartment_number",
+}
+
+
+def validate_source_schema(frame: pd.DataFrame, filename: str) -> pd.DataFrame:
+    normalized = [normalize_column_name(column) for column in frame.columns]
+    if len(normalized) != len(set(normalized)):
+        raise ValueError(f"{filename}: duplicate columns after normalization")
+    missing = REQUIRED_COLUMNS - set(normalized)
+    if missing:
+        raise ValueError(f"{filename}: missing required columns: {', '.join(sorted(missing))}")
+    return frame.set_axis(normalized, axis=1)
+
+
 def clean_and_split(
     input_dir: str | Path,
     output_dir: str | Path,
     drift_start: str = "2024-10-01",
     minimum_sale_price: float = 10_000,
 ) -> dict:
+    cutoff = pd.Timestamp(drift_start)
+    if pd.isna(cutoff) or cutoff.tzinfo is not None:
+        raise ValueError("drift_start must be a valid timezone-naive timestamp")
+    if not math.isfinite(minimum_sale_price) or minimum_sale_price < 0:
+        raise ValueError("minimum_sale_price must be finite and nonnegative")
     input_dir = Path(input_dir)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -49,7 +71,7 @@ def clean_and_split(
     for path in sorted(input_dir.glob("2024_*.xlsx")):
         # The actual column header is on Excel row 7.
         frame = pd.read_excel(path, header=6)
-        frame.columns = [normalize_column_name(c) for c in frame.columns]
+        frame = validate_source_schema(frame, path.name)
 
         frame = frame.dropna(how="all")
         frame["source_file"] = path.name
@@ -146,7 +168,8 @@ def clean_and_split(
         "sale_price",
     ]
 
-    valid_so_far = rejection_reason.eq("")
+    # Do not treat unknown block/lot identifiers as equal properties.
+    valid_so_far = rejection_reason.eq("") & data[["block", "lot"]].notna().all(axis=1)
     duplicate_rows = data.loc[valid_so_far].duplicated(
         subset=dedupe_columns,
         keep="first",
@@ -159,8 +182,6 @@ def clean_and_split(
     rejected = data[data["rejection_reason"].ne("")].copy()
     clean = data[data["rejection_reason"].eq("")].copy()
     clean = clean.drop(columns="rejection_reason")
-
-    cutoff = pd.Timestamp(drift_start)
 
     reference = clean[clean["sale_date"] < cutoff].copy()
     drift_holdout = clean[clean["sale_date"] >= cutoff].copy()
