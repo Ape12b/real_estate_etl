@@ -18,17 +18,18 @@ def parse_csv(req: func.HttpRequest) -> func.HttpResponse:
     if not blob_name:
         try:
             body = req.get_json()
-            blob_name = body.get("blob_name")
+            blob_name = body.get("blob_name") if isinstance(body, dict) else None
         except ValueError:
             blob_name = None
 
-    if not blob_name:
+    if not isinstance(blob_name, str) or not blob_name.strip():
         return func.HttpResponse(
             "Missing blob_name",
             status_code=400,
         )
 
-    logging.info(f"Received blob: {blob_name}")
+    blob_name = blob_name.strip()
+    logging.info("Received a valid blob name")
 
     return func.HttpResponse(
         f"ETL function received blob: {blob_name}",
